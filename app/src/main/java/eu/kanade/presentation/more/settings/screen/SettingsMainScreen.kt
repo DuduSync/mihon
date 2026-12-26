@@ -193,6 +193,12 @@ data object SettingsMainScreen : NavKey {
             screen = SettingsReaderScreen,
         ),
         Item(
+            titleRes = MR.strings.pref_category_ai_reading,
+            subtitleRes = MR.strings.pref_ai_reading_summary,
+            icon = MaterialSymbols.AutoMirroredRounded.ChromeReaderMode,
+            screen = SettingsAiReadingScreen,
+        ),
+        Item(
             titleRes = MR.strings.pref_category_downloads,
             subtitleRes = MR.strings.pref_downloads_summary,
             icon = MaterialSymbols.Rounded.Download,

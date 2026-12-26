@@ -16,6 +16,7 @@ import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.tachiyomi.App
 import eu.kanade.tachiyomi.core.security.PrivacyPreferences
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
+import mihon.core.common.ai.AiReadingPreferences
 import eu.kanade.tachiyomi.data.backup.create.BackupCreateWorker
 import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreWorker
 import eu.kanade.tachiyomi.data.cache.CoverCache
@@ -89,6 +90,7 @@ interface AppGraph : ViewModelGraph {
     val storagePreferences: StoragePreferences
     val privacyPreferences: PrivacyPreferences
     val securityPreferences: SecurityPreferences
+    val aiReadingPreferences: AiReadingPreferences
     val downloadPreferences: DownloadPreferences
 
     val crashLogUtil: CrashLogUtil
