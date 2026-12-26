@@ -17,6 +17,7 @@ import mihon.ai.AiModelDownloader
 import mihon.app.di.appGraph
 import mihon.core.common.ai.AiBackend
 import mihon.core.common.ai.AiModel
+import mihon.core.common.ai.AiReadingDirection
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.util.collectAsState
 
@@ -168,6 +169,27 @@ data object SettingsAiReadingScreen : SearchableSettings {
                             "en-us-f2" to "Pokka Mini en-us-f2 falando pt-BR",
                         ),
                         title = "Voz masculina",
+                        visible = enabled,
+                    ),
+                    Preference.PreferenceItem.ListPreference(
+                        preference = prefs.readingDirection,
+                        entries = mapOf(
+                            AiReadingDirection.RIGHT_TO_LEFT to "Mangá japonês, direita para esquerda",
+                            AiReadingDirection.TOP_TO_BOTTOM to "Webtoon, cima para baixo",
+                        ),
+                        title = "Sentido de leitura",
+                        visible = enabled,
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = prefs.precisePerBalloon,
+                        title = "Modo preciso por balão",
+                        subtitle = "Recorte individual de cada balão, mais lento e mais preciso",
+                        visible = enabled,
+                    ),
+                    Preference.PreferenceItem.SwitchPreference(
+                        preference = prefs.debugVisual,
+                        title = "Debug visual",
+                        subtitle = "Salva print anotada, recortes, OCR e JSON de cada página",
                         visible = enabled,
                     ),
                     Preference.PreferenceItem.SwitchPreference(
