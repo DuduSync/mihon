@@ -69,26 +69,37 @@ Galaxy S25 Ultra do Dudu, Termux, llama.cpp, LFM2.5-VL-450M Q4_K_M, 6 threads, e
 - Primeiro teste de JSON: sintaxe válida, agrupamento errado, dividiu um balão em duas falas e perdeu caixa. Prova que validador semântico e retry são obrigatórios.
 - Recorte individual por balão ganha precisão mas multiplica chamadas, padrão é uma chamada numerada por página, recorte individual é modo preciso opcional ou retry de balão duvidoso.
 
-## Estado atual do código
+## Estado atual do código, honesto, 2026-12-26 12h29
 
-Branch `feat/leitura-automatica-ia` neste fork. Implementado:
+Branch `feat/leitura-automatica-ia` neste fork, HEAD remoto `93a5fa82` antes deste commit de passagem. O Dudu parou o desenvolvimento com o Muse e passa o projeto para o OpenCode continuar. Implementado e provado:
 
-- Nome Mihon AI e pacote `app.mihon.ai`.
+- Nome Mihon AI e pacote `app.mihon.ai`, instala ao lado do Mihon oficial `app.mihon.debug`, nunca por cima, assinatura diferente. App oficial e backup do Dudu intocados.
 - Aba Leitura automática por IA nas configurações: ativar, seletor de download de modelo com progresso, seletor de backend com fallback, botão de Benchmark com medição real de CPU e detecção honesta de GPU e NPU, vozes, sentido de leitura, modo preciso por balão, debug visual, ler narração e onomatopeia.
 - Pipeline em `app/src/main/java/mihon/ai/AiReadingEngine.kt`: catálogo e download, filtro de lixo, schema e prompt YAML, validador sintático e semântico, ordem de leitura, máquina de estados, limpeza de texto, cache por hash, fila assíncrona.
+- Módulos puros do Gemini integrados em `app/src/main/java/mihon/ai/pipeline/`: DubbingSchema, DubbingJsonValidator, ReadingOrderSorter, SpeakerFallbackStateMachine, OcrTextCleaner, PerceptualHashDedup. Testes em `app/src/test/java/mihon/ai/pipeline/`, 19 de 19 verdes fora do Gradle, JUnit Jupiter 6.1.3.
+- `AiSpeechPlayer.kt` commitado nesta passagem: tocador de falas com pausa humana e cancelamento, voz do sistema Android como fallback honesto enquanto o Pokka nativo não entra. Ainda não ligado ao leitor.
 - Preferências em `core/common/src/main/kotlin/mihon/core/common/ai/AiReadingPreferences.kt`.
+- APK compila e abre: BUILD SUCCESSFUL no Moto Edge do Dudu em 34m46s, 352 tarefas, assembleDebug. APK arm64 de 61 MB, versionName 0.21.3-0, instalado e aberto no próprio Edge com print. Ambiente de build quente no Termux do Edge em `~/mihon-build`, JDK 21, aapt2, aidl e apksigner nativos arm64, zipalign com shim em Python. Build no Edge derruba processo por pressão de RAM, limitar heap, workers 2, sem paralelismo e nice 10 para proteger WhatsApp e Instagram dele.
 
-Pendências, ditas com todas as letras:
+Pendências, ditas com todas as letras, nesta ordem sugerida:
 
-- Motor nativo de visão com llama.cpp via JNI ainda não entrou. Sem ele não há julgamento real nem botão de narrar no leitor.
-- Voz Pokka compilada para Android arm64 via JNI ainda não entrou.
-- OCR e detector integrados ainda não entraram, o pipeline recebe as caixas por contrato.
-- Benchmark de GPU e NPU só mede de verdade com o backend nativo.
+1. OCR latino PP-OCRv5 mobile rec ONNX e detector de balões ONNX rodando no aparelho via ONNX Runtime Android CPU, download sob demanda. Licenças Apache 2.0 já verificadas em `docs/mihon-ai-modelos-pesquisa.md`: Kiuyha/Manga-Bubble-YOLO `onnx/yolo26n.onnx` 6,07 MB, ogkalu/comic-text-and-bubble-detector `detector-v4-s_int8.onnx` 11,1 MB com classes bubble, text_bubble e text_free, monkt/paddleocr-onnx `latin/latin_PP-OCRv5_mobile_rec.onnx` 7,86 MB. Fugir do det de 84 MB, usar caixa do detector mais rec mobile.
+2. llama.cpp via JNI arm64 com LFM2.5-VL-450M-Extract GGUF Q4_K_M e mmproj, temperatura 0, seletor de backend com fallback, Benchmark medindo de verdade em NPU, GPU e CPU.
+3. Pokka Mini via JNI Rust arm64, bundle oficial bgub/pokka, voz feminina `en-us-f2` falando pt-BR e masculina `pt`. Ligar no AiSpeechPlayer como motor preferido.
+4. Ligar tudo no leitor: capturar página, detector, OCR, filtro, ordem, JSON validado com retry, voz por balão, pausa, cancelamento ao virar página, destaque do balão que está tocando.
+5. Instalar ao lado no S25 Ultra, importar o backup que o Dudu gravou numa pasta interna do celular, instalar fonte de teste, abrir capítulo e testar com prints. Depuração sem fio expirou, ele reativa e passa porta e código, login sempre dele.
+
+Armadilhas já provadas:
+
+- Na VM do Muse o Gradle não compila: worker do SQLDelight não conecta no loopback, permissão other_tcp desligada. Não perder tempo tentando de novo ali.
+- Workflow em `.github/workflows/` pela integração do Muse deu 403, e GitHub Actions do fork vem desligado até o dono habilitar na aba Actions.
+- Compilar no S25 encheria o aparelho, só 4,3 GB livres na medição. Edge é a máquina de build que funcionou.
+- Nunca declarar pronto o que não tocou no aparelho. APK aberto não é narração funcionando, foi exatamente a cobrança do Dudu em 26/12/2026.
 
 ## Divisão de trabalho
 
-- **Gemini, branch `gemini/modulos-pipeline`:** módulos da pipeline, detector, OCR, validador, máquina de estados, cache, fila, testes unitários desses módulos. Não tocar em UI, configurações, navegação nem build.
-- **Muse, branch `feat/leitura-automatica-ia`:** UI, configurações, integração, build, instalação e teste no aparelho.
+- **Gemini, branch `gemini/modulos-pipeline`:** módulos da pipeline já entregues e integrados, commit 2ea90cb. Não tocar em UI, configurações, navegação nem build.
+- **OpenCode, a partir de 26/12/2026:** continua o projeto inteiro na branch `feat/leitura-automatica-ia`, peças nativas na ordem das pendências acima, build no Edge ou onde ele tiver rota, instalação e teste no aparelho. Memória completa do projeto também em DuduSync/ai-brain, pasta memoria/global, arquivo de 2026-12-26 sobre Mihon AI.
 - Ninguém abre pull request para o upstream mihonapp sem o Dudu mandar depois de funcionar. Crédito de contribuidor importa para ele se um dia enviar.
 - Commit pequeno, um assunto por commit, mensagem imperativa curta. Mudança que a pessoa nota ganha entrada no CHANGELOG em palavras simples.
 - Não falar pelo Dudu para mantenedor nenhum. Texto para fora é dele, nas palavras dele.
