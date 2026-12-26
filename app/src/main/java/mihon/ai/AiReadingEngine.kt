@@ -6,9 +6,21 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import mihon.ai.pipeline.BubbleBox
+import mihon.ai.pipeline.DubbingEntry
+import mihon.ai.pipeline.DubbingJsonValidator
+import mihon.ai.pipeline.LfmExtractSchema
+import mihon.ai.pipeline.OcrBubble
+import mihon.ai.pipeline.OcrTextCleaner
+import mihon.ai.pipeline.PerceptualHash
+import mihon.ai.pipeline.ReadingDirection as PipelineReadingDirection
+import mihon.ai.pipeline.ReadingOrderSorter
+import mihon.ai.pipeline.Speaker as PipelineSpeaker
+import mihon.ai.pipeline.SpeakerFallbackStateMachine
+import mihon.ai.pipeline.SpeechKind as PipelineSpeechKind
+import mihon.ai.pipeline.ValidationResult
 import mihon.core.common.ai.AiBackend
 import mihon.core.common.ai.AiModel
-import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -159,6 +171,9 @@ enum class Speaker {
 data class SpeechSegment(
     val ids: List<Int>,
     val speaker: Speaker,
+    val kind: SpeechKind = SpeechKind.FALA,
+    val hasClearTail: Boolean = false,
+    val order: Int = 0,
 )
 
 /**
@@ -175,43 +190,41 @@ object AiJsonValidator {
     }
 
     fun validate(raw: String, boxes: List<OcrBox>): Result {
-        val jsonText = raw.substring(raw.indexOf('[').takeIf { it >= 0 } ?: return invalid("sem JSON"))
-        val array = try {
-            JSONArray(jsonText)
-        } catch (e: Exception) {
-            return invalid("JSON não parseável: ${e.message}")
+        return when (val result = DubbingJsonValidator.validate(raw, boxes.map { it.id }.toSet())) {
+            is ValidationResult.Valid -> Result.Valid(result.entries.map { it.toSegment() })
+            is ValidationResult.Invalid -> Result.Invalid(result.error)
         }
-        val segments = mutableListOf<SpeechSegment>()
-        val seen = mutableSetOf<Int>()
-        for (i in 0 until array.length()) {
-            val obj = array.optJSONObject(i) ?: return invalid("item $i não é objeto")
-            val idsArray = obj.optJSONArray("ids") ?: return invalid("item $i sem ids")
-            val ids = mutableListOf<Int>()
-            for (j in 0 until idsArray.length()) {
-                val id = idsArray.optInt(j, -1)
-                if (id < 0) return invalid("id inválido no item $i")
-                if (!seen.add(id)) return invalid("id $id duplicado")
-                ids.add(id)
-            }
-            if (ids.isEmpty()) return invalid("item $i com ids vazio")
-            val speaker = when (obj.optString("speaker").lowercase()) {
-                "female" -> Speaker.FEMALE
-                "male" -> Speaker.MALE
-                "narration" -> Speaker.NARRATION
-                "ignore" -> Speaker.IGNORE
-                else -> return invalid("speaker fora do conjunto no item $i")
-            }
-            segments.add(SpeechSegment(ids, speaker))
-        }
-        val expected = boxes.map { it.id }.toSet()
-        val missing = expected - seen
-        if (missing.isNotEmpty()) return invalid("ids faltando: ${missing.sorted()}")
-        val unknown = seen - expected
-        if (unknown.isNotEmpty()) return invalid("ids desconhecidos: ${unknown.sorted()}")
-        return Result.Valid(segments)
     }
+}
 
-    private fun invalid(error: String): Result = Result.Invalid(error)
+internal fun DubbingEntry.toSegment(): SpeechSegment = SpeechSegment(
+    ids = ids,
+    speaker = when (speaker) {
+        PipelineSpeaker.FEMALE -> Speaker.FEMALE
+        PipelineSpeaker.MALE -> Speaker.MALE
+        PipelineSpeaker.NARRATION -> Speaker.NARRATION
+        PipelineSpeaker.IGNORE -> Speaker.IGNORE
+    },
+    kind = when (kind) {
+        PipelineSpeechKind.FALA -> SpeechKind.FALA
+        PipelineSpeechKind.PENSAMENTO -> SpeechKind.PENSAMENTO
+        PipelineSpeechKind.GRITO -> SpeechKind.GRITO
+        PipelineSpeechKind.SUSSURRO -> SpeechKind.SUSSURRO
+        PipelineSpeechKind.NARRACAO -> SpeechKind.NARRACAO
+    },
+    hasClearTail = hasClearTail,
+    order = order,
+)
+
+internal fun OcrBox.toBubble(): OcrBubble = OcrBubble(
+    id = id,
+    box = BubbleBox(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat()),
+    text = text,
+)
+
+internal fun ReadingDirection.toPipeline(): PipelineReadingDirection = when (this) {
+    ReadingDirection.RIGHT_TO_LEFT -> PipelineReadingDirection.MANGA_RTL
+    ReadingDirection.TOP_TO_BOTTOM -> PipelineReadingDirection.WEBTOON_VERTICAL
 }
 
 /**
@@ -234,7 +247,7 @@ object AiScanFilter {
         val normalized = text.trim().lowercase()
         if (normalized.isEmpty()) return true
         if (normalized in repeatedTexts) return true
-        return junkPatterns.any { it.containsMatchIn(text) }
+        return OcrTextCleaner.isScanJunk(text) || junkPatterns.any { it.containsMatchIn(text) }
     }
 }
 
@@ -245,11 +258,18 @@ object AiScanFilter {
  */
 object AiHeuristicOrder {
 
-    fun order(boxes: List<OcrBox>): List<SpeechSegment> {
-        val sorted = boxes.sortedWith(
-            compareBy<OcrBox> { it.top / 120 }.thenByDescending { it.left },
+    fun order(
+        boxes: List<OcrBox>,
+        direction: ReadingDirection = ReadingDirection.RIGHT_TO_LEFT,
+    ): List<SpeechSegment> {
+        if (boxes.isEmpty()) return emptyList()
+        val entries = ReadingOrderSorter.buildPositionalFallback(
+            bubbles = boxes.map { it.toBubble() },
+            direction = direction.toPipeline(),
+            pageWidth = boxes.maxOf { it.right }.toFloat(),
+            pageHeight = boxes.maxOf { it.bottom }.toFloat(),
         )
-        return sorted.map { SpeechSegment(listOf(it.id), Speaker.NARRATION) }
+        return entries.map { it.toSegment() }
     }
 }
 
@@ -270,25 +290,69 @@ object AiPipeline {
     const val MAX_ATTEMPTS = 3
 
     /**
-     * Pede o julgamento ao modelo, valida, e em caso de JSON inválido
-     * refaz a requisição mostrando o erro. Esgotadas as tentativas,
-     * cai para a heurística para a leitura nunca travar.
+     * Pede o julgamento ao modelo, valida com o validador puro da
+     * pipeline e, em caso de JSON inválido, refaz a requisição mostrando
+     * o erro. O falante final passa pela máquina de estados de fallback:
+     * balão conectado repete o falante, caixa de borda vira narração e
+     * sem rabicho claro alterna no pingue-pongue em vez de chutar.
+     * Esgotadas as tentativas, cai para a heurística posicional para a
+     * leitura nunca travar.
      */
     suspend fun judge(
         engine: AiVisionEngine,
         pageImagePath: String,
         boxes: List<OcrBox>,
+        direction: ReadingDirection = ReadingDirection.RIGHT_TO_LEFT,
     ): List<SpeechSegment> {
         var lastError: String? = null
         repeat(MAX_ATTEMPTS) {
             val raw = runCatching { engine.judgePage(pageImagePath, boxes, lastError) }
                 .getOrElse { lastError = it.message; return@repeat }
             when (val result = AiJsonValidator.validate(raw, boxes)) {
-                is AiJsonValidator.Result.Valid -> return result.segments
+                is AiJsonValidator.Result.Valid -> return resolveSpeakers(result.segments, boxes)
                 is AiJsonValidator.Result.Invalid -> lastError = result.error
             }
         }
-        return AiHeuristicOrder.order(boxes)
+        return AiHeuristicOrder.order(boxes, direction)
+    }
+
+    private fun resolveSpeakers(segments: List<SpeechSegment>, boxes: List<OcrBox>): List<SpeechSegment> {
+        if (boxes.isEmpty()) return segments
+        val byId = boxes.associateBy { it.id }
+        val pageWidth = boxes.maxOf { it.right }.toFloat()
+        val pageHeight = boxes.maxOf { it.bottom }.toFloat()
+        val stateMachine = SpeakerFallbackStateMachine()
+        return segments.sortedBy { it.order }.map { segment ->
+            val firstBox = segment.ids.firstNotNullOfOrNull { byId[it] } ?: return@map segment
+            val decision = stateMachine.resolve(
+                box = firstBox.toBubble().box,
+                pageWidth = pageWidth,
+                pageHeight = pageHeight,
+                isRectangular = false,
+                predictedSpeaker = when (segment.speaker) {
+                    Speaker.FEMALE -> PipelineSpeaker.FEMALE
+                    Speaker.MALE -> PipelineSpeaker.MALE
+                    Speaker.NARRATION -> PipelineSpeaker.NARRATION
+                    Speaker.IGNORE -> PipelineSpeaker.IGNORE
+                },
+                predictedKind = when (segment.kind) {
+                    SpeechKind.FALA -> PipelineSpeechKind.FALA
+                    SpeechKind.PENSAMENTO -> PipelineSpeechKind.PENSAMENTO
+                    SpeechKind.GRITO -> PipelineSpeechKind.GRITO
+                    SpeechKind.SUSSURRO -> PipelineSpeechKind.SUSSURRO
+                    SpeechKind.NARRACAO -> PipelineSpeechKind.NARRACAO
+                },
+                hasClearTail = segment.hasClearTail,
+            )
+            segment.copy(
+                speaker = when (decision.speaker) {
+                    PipelineSpeaker.FEMALE -> Speaker.FEMALE
+                    PipelineSpeaker.MALE -> Speaker.MALE
+                    PipelineSpeaker.NARRATION -> Speaker.NARRATION
+                    PipelineSpeaker.IGNORE -> Speaker.IGNORE
+                },
+            )
+        }
     }
 
     /**
@@ -297,19 +361,16 @@ object AiPipeline {
      * precisa rodar com decodificação greedy, temperatura 0, imagem
      * única e turno único, como manda o model card.
      */
-    fun buildPrompt(boxes: List<OcrBox>, previousError: String?): String {
-        val listing = boxes.joinToString("\n") { "- id: ${it.id}\n  text: \"${it.text}\"" }
-        val retry = previousError?.let {
-            "\nA resposta anterior foi rejeitada pelo validador: $it. Corrija."
-        } ?: ""
-        return "Extraia da imagem os balões numerados e devolva JSON plano.\n" +
-            "Campos:\n" +
-            "- ids: lista de números das caixas que formam a mesma fala\n" +
-            "- speaker: um de [female, male, narration, ignore]\n" +
-            "- order: posição na ordem de leitura, começando em 1\n" +
-            "Caixas do OCR:\n$listing\n" +
-            "Todo id aparece exatamente uma vez. ignore é só para lixo da scan, " +
-            "site, crédito e número de página. Responda somente o JSON.$retry"
+    fun buildPrompt(
+        boxes: List<OcrBox>,
+        previousError: String?,
+        direction: ReadingDirection = ReadingDirection.RIGHT_TO_LEFT,
+    ): String {
+        return LfmExtractSchema.buildPrompt(
+            bubbles = boxes.map { it.toBubble() },
+            direction = direction.toPipeline(),
+            previousValidationError = previousError,
+        )
     }
 }
 
@@ -420,14 +481,12 @@ enum class ReadingDirection {
 object AiReadingOrder {
 
     fun sort(boxes: List<OcrBox>, direction: ReadingDirection, verticalTolerancePx: Int = 120): List<OcrBox> {
-        return when (direction) {
-            ReadingDirection.RIGHT_TO_LEFT -> boxes.sortedWith(
-                compareBy<OcrBox> { it.top / verticalTolerancePx }.thenByDescending { it.left },
-            )
-            ReadingDirection.TOP_TO_BOTTOM -> boxes.sortedWith(
-                compareBy<OcrBox> { it.top / verticalTolerancePx }.thenBy { it.left },
-            )
-        }
+        val byId = boxes.associateBy { it.id }
+        return ReadingOrderSorter.sort(
+            bubbles = boxes.map { it.toBubble() },
+            direction = direction.toPipeline(),
+            rowTolerancePx = verticalTolerancePx.toFloat(),
+        ).mapNotNull { byId[it.id] }
     }
 }
 
@@ -484,22 +543,11 @@ class AiFallbackState {
 /** Limpeza do texto do OCR antes de mandar para a voz. */
 object AiTextCleanup {
 
-    fun clean(raw: String): String {
-        var text = raw
-            .replace(Regex("""(\w)-\s+(\w)"""), "$1$2")
-            .replace(Regex("""\.{4,}"""), "...")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-        if (text.isNotEmpty() && text.last().isLetterOrDigit()) text += "."
-        return text
-    }
+    /** Texto pronto para a voz, ou vazio quando é lixo de scan ou SFX solto. */
+    fun clean(raw: String): String = OcrTextCleaner.cleanAndFilter(raw).orEmpty()
 
     /** Onomatopeia fora de balão não é narrada por padrão. */
-    fun isOnomatopoeia(text: String): Boolean {
-        val letters = text.filter { it.isLetter() }
-        return letters.length in 2..12 && letters.all { it.isUpperCase() } &&
-            !text.contains(' ')
-    }
+    fun isOnomatopoeia(text: String): Boolean = OcrTextCleaner.isStandaloneSfx(text)
 }
 
 /**
@@ -510,7 +558,16 @@ class AiPageCache(private val maxEntries: Int = 32) {
 
     private val seen = LinkedHashMap<Long, List<SpeechSegment>>()
 
+    fun perceptualHash(grayPixels: IntArray, width: Int, height: Int): Long {
+        if (grayPixels.isEmpty() || width < 2 || height < 1) return 0
+        return PerceptualHash.computeDHash(grayPixels, width, height)
+    }
+
     fun perceptualHash(grayPixels: IntArray): Long {
+        val side = kotlin.math.sqrt(grayPixels.size.toDouble()).toInt()
+        if (side >= 2 && side * side == grayPixels.size) {
+            return perceptualHash(grayPixels, side, side)
+        }
         if (grayPixels.isEmpty()) return 0
         val average = grayPixels.average()
         var hash = 0L
