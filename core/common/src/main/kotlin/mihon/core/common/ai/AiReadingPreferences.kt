@@ -45,6 +45,21 @@ class AiReadingPreferences(
         false,
     )
 
+    val readingDirection: Preference<AiReadingDirection> = preferenceStore.getEnum(
+        "ai_reading_direction",
+        AiReadingDirection.RIGHT_TO_LEFT,
+    )
+
+    val debugVisual: Preference<Boolean> = preferenceStore.getBoolean(
+        "ai_reading_debug_visual",
+        false,
+    )
+
+    val precisePerBalloon: Preference<Boolean> = preferenceStore.getBoolean(
+        "ai_reading_precise_per_balloon",
+        false,
+    )
+
     val benchmarkResult: Preference<String> = preferenceStore.getString(
         "ai_reading_benchmark_result",
         "",
@@ -54,6 +69,11 @@ class AiReadingPreferences(
 enum class AiModel {
     LFM_450M,
     SMOL_256M,
+}
+
+enum class AiReadingDirection {
+    RIGHT_TO_LEFT,
+    TOP_TO_BOTTOM,
 }
 
 enum class AiBackend {
